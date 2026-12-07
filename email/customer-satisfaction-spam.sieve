@@ -1,219 +1,189 @@
-# uncomment if testing with Fastmail's test page https://app.fastmail.com/sievetester or similar
-# require ["variables", "body", "fileinto"];
-
 ######### Sam's Sieve rules for Customer Satisfaction Spam & SEO Spam #########
 #
-# Flow diagram:
+# Runs after Fastmail's generated rules (bottom custom Sieve slot).
 #
-# Incoming Email
+# Incoming email
 #      │
 #      ▼
 # ┌──────────────┐     ┌─────────────┐
-# │ In Allowlist?│ Yes │ Skip Rules  │
-# └──────────────┘────►│ Normal Flow │
-#      │ No            └─────────────┘
+# │ Contact,     │ Yes │ Skip rules  │
+# │ allowlisted  │────►│ Normal flow │
+# │ or filed?    │     └─────────────┘
+# └──────────────┘
+#      │ No
 #      ▼
 # ┌──────────────┐     ┌─────────────┐
-# │Contact Form  │ Yes │             │
-# │ SEO Spam?    │────►│   Discard   │
-# └──────────────┘     │             │
-#      │ No            └─────────────┘
-#      ▼
-# ┌──────────────┐     ┌─────────────┐
-# │High Conf. NPS│ Yes │  Move to    │
-# │Survey/Rating?│────►│ Satisf.Spam │
-# └──────────────┘     │   Folder    │
-#      │ No            └─────────────┘
-#      ▼
-# ┌──────────────┐     ┌─────────────┐
-# │ Low Conf.NPS │ Yes │  Move to    │
-# │+ No Human    │────►│ Satisf.Spam │
-# │ Indicators?  │     │   Folder    │
+# │ Contact form │ Yes │   Trash     │
+# │ SEO spam?    │────►│             │
 # └──────────────┘     └─────────────┘
 #      │ No
 #      ▼
-# ┌──────────────┐
-# │ Normal Flow  │
+# ┌──────────────┐     ┌─────────────┐
+# │ Survey       │ Yes │  Move to    │
+# │ mechanics?   │────►│ Satisf.Spam │
+# │ (any sender) │     │   folder    │
+# └──────────────┘     └─────────────┘
+#      │ No
+#      ▼
+# ┌──────────────┐     ┌─────────────┐
+# │ Generic      │ Yes │  Move to    │
+# │ feedback ask │────►│ Satisf.Spam │
+# │ + automated  │     │   folder    │
+# │ sender?      │     └─────────────┘
 # └──────────────┘
+#      │ No
+#      ▼
+#  Normal flow
 #
-# The current logic is:
-# 1. If the sender is in the allowlist, skip the rest of the rules
-# 2. Check for SEO spam in contact form submissions and discard if found
-# 3. Check for obvious NPS/rating spam (high confidence matches)
-# 4. Check for potential NPS/rating spam (requires additional verification)
+# Fastmail folder names need the "INBOX." prefix and are case-sensitive.
+# A fileinto to a folder that doesn't exist delivers to the Inbox instead.
+#
+# :contains = substring match, :matches = glob match (* and ?)
+# The default comparator is case-insensitive.
+# body :text matches the readable text. body :content "text" matches the decoded HTML source (URLs, image names).
 ###################################################################
 
-# :contains = substring match
-# :matches = regex glob matching
-# :comparator "i;ascii-casemap" = case insensitive
-
-# uncomment if testing with Fastmail's test page or similar
-# require ["variables", "body", "fileinto"];
+# Uncomment if testing this block on its own at https://app.fastmail.com/sievetester
+# require ["fileinto", "body", "variables", "mailbox", "special-use", "imap4flags", "vnd.cyrus.jmapquery"];
 
 if not anyof(
-    # If the sender matches any of these conditions, skip the rest of the rules
-    address :matches "From" ["*@alloweddomain1.com", "*@alloweddomain2.com"]
+    # Sender is in my contacts
+    jmapquery "{\"fromAnyContact\":true}",
+    # A Fastmail rule above already filed or muted this message
+    string :is "${skipinbox}" "Y",
+    # Allowlist
+    address :matches "From" [
+        "*@mantelgroup.com.au",
+        "*@lovere.com.au",
+        "*@jelliscraig.com.au",
+        "*@inertia.net.nz",
+        "*@propertyme.com",
+        "emma.ranson@hotmail.com",
+        "notifications@github.com",
+        "root@nas",
+        "root@nas*",
+        "*@nas"
+    ]
 ) {
-    # First check for SEO spam in contact form submissions
-    if allof (
+    # 1. SEO spam in contact form submissions
+    if allof(
         header :contains "To" "contact-form@smcleod.net",
-        anyof (
-            body :contains [
-                "Web Visitors Into Leads",
-                "lead generation",
-                "complimentary 14-day trial",
-                "SMS Text With Lead",
-                "privacy policy",
-                "help with graphic design",
-                "help with search engine",
-                "get more clicks",
-                "SEO",
-                "terms & conditions",
-                "unsubscribe.aspx",
-                "leadgeneration.com"
-            ]
-        )
+        body :text :contains [
+            "Web Visitors Into Leads",
+            "lead generation",
+            "complimentary 14-day trial",
+            "SMS Text With Lead",
+            "privacy policy",
+            "help with graphic design",
+            "help with search engine",
+            "get more clicks",
+            "SEO",
+            "terms & conditions",
+            "unsubscribe.aspx",
+            "leadgeneration.com"
+        ]
     ) {
-        discard;
+        addflag "\\Seen";
+        fileinto :specialuse "\\Trash" "INBOX.Trash";
         stop;
     }
 
+    # 2. HIGH CONFIDENCE: survey mechanics that normal mail doesn't contain. No sender check.
+    if anyof(
+        # Survey system markers in headers
+        header :contains "Message-ID" [
+            "satisfaction-survey",
+            "customer-feedback",
+            "nps-survey",
+            "feedback-request",
+            "survey-request",
+            "support-feedback",
+            "rating-request"
+        ],
+        header :contains "X-Message-Type" ["survey", "feedback", "nps", "rating"],
+        header :contains "X-Feedback-Type" ["survey", "nps", "rating"],
 
-    # HIGH CONFIDENCE: Check for obvious NPS/rating spam first
-    if allof(
-        # CRITERIA 1: Strong automated/survey system indicators
-        anyof(
-            # Auto-response headers
-            header :contains "Auto-Submitted" "auto-replied",
-            header :contains "X-Auto-Response-Suppress" "OOF",
-            header :contains "X-Autogenerated" "yes",
-            header :contains "X-Autorespond" "yes",
+        # Rating widgets and survey links in the HTML source
+        body :content "text" :contains [
+            "empty-star.png",
+            "star-empty.",
+            "star-rating.",
+            "rating-stars.",
+            "/survey?token=",
+            "satisfaction-survey?",
+            "feedback-form?",
+            "nps-survey?"
+        ],
 
-            # Auto-reply sender addresses
-            header :contains :comparator "i;ascii-casemap" "From" ["auto-reply@", "auto.reply@"],
-            header :contains :comparator "i;ascii-casemap" "Return-Path" ["auto-reply", "auto.reply"],
-            
-            # Support ticket automation markers
-            header :contains ["X-Gorgias-", "X-Intercom-", "X-Zendesk-", "X-Freshdesk-"] "Further-Handle",
-            header :contains "Message-ID" [
-                "satisfaction-survey",
-                "customer-feedback",
-                "nps-survey",
-                "feedback-request",
-                "survey-request",
-                "support-feedback",
-                "rating-request"
-            ],
-            
-            # Specific survey/rating headers
-            header :contains "X-Message-Type" ["survey", "feedback", "nps", "rating"],
-            header :contains "X-Feedback-Type" ["survey", "nps", "rating"]
-        ),
-        
-        # CRITERIA 2: Clear automated survey/rating patterns
-        anyof(
-            # Rating UI elements in body
-            body :contains [
-                "empty-star.png",
-                "star-empty.",
-                "star-rating.",
-                "rating-stars.",
-                "/survey?token=",
-                "satisfaction-survey?",
-                "feedback-form?",
-                "nps-survey?"
-            ],
-            
-            # Clear rating score patterns
-            body :contains [
-                "scale of 0 to 10",
-                "scale of 0 to 5",
-                "scale from 0 to 10",
-                "scale from 0 to 5",
-                "rate from 0-5",
-                "rate from 1-5",
-                "rate from 0-10",
-                "rate from 1-10",
-                "rate from 0 to 5",
-                "rate from 1 to 5",
-                "rate from 0 to 10",
-                "rate from 1 to 10",
-                "⭐⭐⭐⭐⭐",
-                "⭐⭐⭐⭐",
-                "⭐⭐⭐⭐",
-                "⭐⭐⭐",
-                "★★★★★",
-                "☆☆☆☆☆"
-            ],
-            
-            # Unambiguous automated rating requests
-            body :contains :comparator "i;ascii-casemap" [
-                "click a star to rate",
-                "click the stars to rate",
-                "please select a rating",
-                "Click here to respond to the survey",
-                "click here to take the survey",
-                "tell us how we did",
-                "rate your experience",
-                "tap to rate your",
-                "rate your purchase",
-                "we'd love to hear from you",
-                "we'd love to hear your feedback",
-                "How would you rate the help",
-                "rate your experience with us",
-                "your feedback is important",
-                "rate by clicking",
-                "click here to rate",
-                "click to rate your"
-            ],
-            
-            # NPS-specific patterns
-            body :contains [
-                "net promoter score",
-                "how likely would you be to recommend",
-                "how likely are you to recommend",
-                "on a scale where 0 means",
-                "on a scale of 0 to 10",
-                "on a scale of 0 to 5",
-                "on a scale from 0 to 10",
-                "on a scale from 0 to 5",
-                "on a scale where 1 means",
-                "on a scale of 1 to 10",
-                "on a scale of 1 to 5",
-                "on a scale from 1 to 10",
-                "on a scale from 1 to 5",
-                "10 means extremely likely",
-                "5 means extremely likely",
-                "1 means not at all likely",
-                "0 means not at all likely"
-            ]
-        )
+        body :text :contains [
+            # Rating scales
+            "scale of 0 to",
+            "scale of 1 to",
+            "scale from 0 to",
+            "scale from 1 to",
+            "scale where 0 means",
+            "scale where 1 means",
+            "rate from 0",
+            "rate from 1",
+            "⭐⭐⭐",
+            "★★★★★",
+            "☆☆☆☆☆",
+
+            # NPS wording
+            "net promoter score",
+            "how likely would you be to recommend",
+            "how likely are you to recommend",
+            "10 means extremely likely",
+            "5 means extremely likely",
+            "1 means not at all likely",
+            "0 means not at all likely",
+
+            # Explicit rate/survey calls to action
+            "click a star to rate",
+            "click the stars to rate",
+            "please select a rating",
+            "click here to respond to the survey",
+            "click here to take the survey",
+            "tap to rate your",
+            "rate by clicking",
+            "click here to rate",
+            "click to rate your",
+            "how would you rate the help"
+        ]
     ) {
-        fileinto "Customer Satisfaction Spam";
+        fileinto :create "INBOX.Customer Satisfaction Spam";
         stop;
     }
 
-    # LOWER CONFIDENCE: Check for potential NPS/rating spam
+    # 3. LOWER CONFIDENCE: generic feedback wording, only from automated senders
     if allof(
-        # CRITERIA 1: Basic indicators
+        # Automated sender
         anyof(
-            header :contains :comparator "i;ascii-casemap" "From" [
+            header :contains "From" [
                 "noreply@",
                 "no-reply@",
                 "no.reply@",
+                "no_reply@",
+                "donotreply@",
+                "do-not-reply@",
                 "auto-reply@",
                 "auto.reply@",
                 "feedback@",
                 "survey@",
+                "surveys@",
                 "reviews@",
                 "ratings@",
                 "satisfaction@"
-            ]
+            ],
+            header :contains "Return-Path" ["auto-reply", "auto.reply"],
+            header :contains "Auto-Submitted" ["auto-generated", "auto-replied"],
+            header :contains "X-Auto-Response-Suppress" "OOF",
+            header :contains ["X-Autogenerated", "X-Autorespond"] "yes"
         ),
-        
-        # CRITERIA 2: Potential survey content
+
+        # Feedback request wording
         anyof(
-            header :contains :comparator "i;ascii-casemap" "Subject" [
+            header :contains "Subject" [
                 "rate your",
                 "tell us about your",
                 "how was your",
@@ -224,9 +194,13 @@ if not anyof(
                 "your feedback is important",
                 "how did we do"
             ],
-            body :contains :comparator "i;ascii-casemap" [
+            body :text :contains [
                 "rate your experience",
+                "rate your purchase",
                 "your feedback is important",
+                "we'd love to hear from you",
+                "we'd love to hear your feedback",
+                "how would you rate",
                 "star rating",
                 "would you recommend",
                 "tell us how we did",
@@ -238,35 +212,22 @@ if not anyof(
             ]
         ),
 
-        # CRITERIA 3: Must NOT contain human communication indicators
-        not anyof(
-            body :contains [
-                "I noticed",
-                "I wanted to",
-                "I'm reaching out",
-                "I am reaching out",
-                "I saw that",
-                "I hope you're",
-                "I hope you are",
-                "Hey did you",
-                "overdue",
-                "unpaid",
-                "FYI",
-                "Yo,",
-                "Just wanted to",
-                "Quick question",
-                "trying to",
-                "I was wondering if",
-                "thought you might",
-                "let me know if"
-            ],
-            body :contains [
-                "Good morning",
-                "Good afternoon"
-            ]
-        )
+        # Not a person writing, and not a bill
+        not body :text :contains [
+            "I noticed",
+            "I'm reaching out",
+            "I am reaching out",
+            "I saw that",
+            "Hey did you",
+            "Quick question",
+            "I was wondering if",
+            "overdue",
+            "unpaid",
+            "FYI",
+            "Yo,"
+        ]
     ) {
-        fileinto "Customer Satisfaction Spam";
+        fileinto :create "INBOX.Customer Satisfaction Spam";
         stop;
     }
 }
